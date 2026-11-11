@@ -284,8 +284,7 @@ struct variant {
 #endif
 
   template <typename F, std::size_t B = 0U, typename... Vs>
-  static auto apply(F&& f, index_t const idx, Vs&&... vs)
-      -> decltype(f((vs, std::declval<type_at_index_t<0U, T...>&>())...)) {
+  static decltype(auto) apply(F&& f, index_t const idx, Vs&&... vs) {
     switch (idx) {
       case B + 0U:
         if constexpr (B + 0U < sizeof...(T)) {
@@ -369,7 +368,7 @@ struct variant {
         break;
     }
 
-    if constexpr (B + 15U < sizeof...(T)) {
+    if constexpr (B + 16U < sizeof...(T)) {
       return apply<F, B + 16U>(std::forward<F>(f), idx,
                                std::forward<Vs>(vs)...);
     }
