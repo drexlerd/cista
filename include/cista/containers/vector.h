@@ -55,12 +55,12 @@ struct basic_vector {
   basic_vector(std::initializer_list<T> init,
                Allocator const& alloc = Allocator{}) {
     CISTA_UNUSED_PARAM(alloc)
-    set(init.begin(), init.end());
+    assign(init.begin(), init.end());
   }
 
   template <typename It>
   basic_vector(It begin_it, It end_it) {
-    set(begin_it, end_it);
+    assign(begin_it, end_it);
   }
 
   basic_vector(basic_vector&& o, Allocator const& alloc = Allocator{}) noexcept
@@ -76,7 +76,7 @@ struct basic_vector {
 
   basic_vector(basic_vector const& o, Allocator const& alloc = Allocator{}) {
     CISTA_UNUSED_PARAM(alloc)
-    set(o);
+    assign(o);
   }
 
   basic_vector& operator=(basic_vector&& arr) noexcept {
@@ -97,7 +97,7 @@ struct basic_vector {
 
   basic_vector& operator=(basic_vector const& arr) {
     if (&arr != this) {
-      set(arr);
+      assign(arr);
     }
     return *this;
   }
@@ -173,13 +173,24 @@ struct basic_vector {
 
   size_type size() const noexcept { return used_size_; }
   bool empty() const noexcept { return size() == 0U; }
+  size_type capacity() const noexcept { return allocated_size_; }
+  static constexpr size_type max_size() noexcept {
+    return std::numeric_limits<size_type>::max();
+  }
+
+  /// A count as std::vector takes it (std::size_t), as this vector holds it.
+  static size_type checked_size(std::size_t const n) {
+    verify(n <= std::numeric_limits<size_type>::max(),
+           "cista::vector: size out of range");
+    return static_cast<size_type>(n);
+  }
 
   template <typename It>
-  void set(It begin_it, It end_it) {
+  void assign(It begin_it, It end_it) {
     auto const range_size = std::distance(begin_it, end_it);
     verify(
         range_size >= 0 && range_size <= std::numeric_limits<size_type>::max(),
-        "cista::vector::set: invalid range");
+        "cista::vector::assign: invalid range");
 
     clear();
     reserve(static_cast<size_type>(range_size));
@@ -193,7 +204,17 @@ struct basic_vector {
     used_size_ = static_cast<size_type>(range_size);
   }
 
-  void set(basic_vector const& arr) {
+  void assign(std::size_t const n, T const& value) {
+    auto const count = checked_size(n);
+    clear();
+    reserve(count);
+    for (auto i = size_type{0U}; i < count; ++i) {
+      new (el_ + i) T{value};
+    }
+    used_size_ = count;
+  }
+
+  void assign(basic_vector const& arr) {
     if constexpr (std::is_trivially_copyable_v<T>) {
       if (arr.used_size_ != 0U) {
         reserve(arr.used_size_);
@@ -201,7 +222,7 @@ struct basic_vector {
       }
       used_size_ = arr.used_size_;
     } else {
-      set(std::begin(arr), std::end(arr));
+      assign(std::begin(arr), std::end(arr));
     }
   }
 
@@ -219,8 +240,8 @@ struct basic_vector {
   }
 
   template <typename Arg>
-  T* insert(T* it, Arg&& el) {
-    auto const old_offset = std::distance(begin(), it);
+  T* insert(T const* it, Arg&& el) {
+    auto const old_offset = it - begin();
     auto const old_size = used_size_;
 
     reserve(used_size_ + 1);
@@ -231,8 +252,9 @@ struct basic_vector {
   }
 
   template <typename El>
-  constexpr T* insert(T* it, size_type const count, El const& value) {
-    auto const old_offset = std::distance(begin(), it);
+  constexpr T* insert(T const* it, std::size_t const n, El const& value) {
+    auto const count = checked_size(n);
+    auto const old_offset = it - begin();
     auto const old_size = used_size_;
 
     reserve(used_size_ + count);
@@ -245,8 +267,8 @@ struct basic_vector {
   }
 
   template <class InputIt>
-  T* insert(T* pos, InputIt first, InputIt last, std::input_iterator_tag) {
-    auto const old_offset = std::distance(begin(), pos);
+  T* insert(T const* pos, InputIt first, InputIt last, std::input_iterator_tag) {
+    auto const old_offset = pos - begin();
     auto const old_size = used_size_;
 
     for (; !(first == last); ++first) {
@@ -259,16 +281,16 @@ struct basic_vector {
   }
 
   template <class FwdIt>
-  T* insert(T* pos, FwdIt first, FwdIt last, std::forward_iterator_tag) {
+  T* insert(T const* at, FwdIt first, FwdIt last, std::forward_iterator_tag) {
     if (empty()) {
-      set(first, last);
+      assign(first, last);
       return begin();
     }
 
-    auto const pos_idx = pos - begin();
+    auto const pos_idx = at - begin();
     auto const new_count = static_cast<size_type>(std::distance(first, last));
     reserve(used_size_ + new_count);
-    pos = begin() + pos_idx;
+    T* pos = begin() + pos_idx;
 
     for (auto src_last = end() - 1, dest_last = end() + new_count - 1;
          !(src_last == pos - 1); --src_last, --dest_last) {
@@ -293,7 +315,7 @@ struct basic_vector {
   }
 
   template <class It>
-  T* insert(T* pos, It first, It last) {
+  T* insert(T const* pos, It first, It last) {
     return insert(pos, first, last,
                   typename std::iterator_traits<It>::iterator_category());
   }
@@ -302,6 +324,11 @@ struct basic_vector {
     reserve(used_size_ + 1U);
     new (el_ + used_size_) T(el);
     ++used_size_;
+  }
+
+  template <typename... Args>
+  T* emplace(T const* pos, Args&&... el) {
+    return insert(pos, T{std::forward<Args>(el)...});
   }
 
   void push_back(T&& el) {
@@ -319,7 +346,8 @@ struct basic_vector {
     return *ptr;
   }
 
-  void resize(size_type const size) {
+  void resize(std::size_t const n) {
+    auto const size = checked_size(n);
     reserve(size);
     for (auto i = used_size_; i < size; ++i) {
       new (el_ + i) T{};
@@ -327,7 +355,8 @@ struct basic_vector {
     used_size_ = size;
   }
 
-  void resize(size_type const size, T init) {
+  void resize(std::size_t const n, T init) {
+    auto const size = checked_size(n);
     reserve(size);
     for (auto i = used_size_; i < size; ++i) {
       new (el_ + i) T{init};
@@ -349,8 +378,8 @@ struct basic_vector {
     used_size_ = 0;
   }
 
-  void reserve(size_type new_size) {
-    new_size = std::max(allocated_size_, new_size);
+  void reserve(std::size_t const n) {
+    auto const new_size = std::max(allocated_size_, checked_size(n));
 
     if (allocated_size_ >= new_size) {
       return;
@@ -388,7 +417,8 @@ struct basic_vector {
     allocated_size_ = next_size;
   }
 
-  T* erase(T* pos) {
+  T* erase(T const* at) {
+    T* pos = begin() + (at - begin());
     auto const r = pos;
     T* last = end() - 1;
     while (pos < last) {
@@ -400,7 +430,9 @@ struct basic_vector {
     return r;
   }
 
-  T* erase(T* first, T* last) {
+  T* erase(T const* from, T const* to) {
+    T* first = begin() + (from - begin());
+    T* last = begin() + (to - begin());
     if (first != last) {
       auto const new_end = std::move(last, end(), first);
       for (auto it = new_end; it != end(); ++it) {
@@ -408,7 +440,7 @@ struct basic_vector {
       }
       used_size_ -= static_cast<size_type>(std::distance(new_end, end()));
     }
-    return end();
+    return first;
   }
 
   bool contains(T const* el) const noexcept {
