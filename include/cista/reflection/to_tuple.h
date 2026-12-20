@@ -8,6 +8,11 @@
 
 namespace cista {
 
+// The type a free cista_members(members_tag<T>) is given for: found by
+// argument-dependent lookup over the namespaces of T.
+template <typename T>
+struct members_tag {};
+
 namespace detail {
 
 template <typename T, typename = void>
@@ -25,7 +30,10 @@ inline constexpr auto const has_cista_members_v = has_cista_members<T>::value;
 // pointers instead of a tuple of references: static constexpr auto
 // cista_members() noexcept { return Pack<&T::a, &T::b>{}; } for any
 // template<auto...> class Pack. Field iteration then folds over the pointers,
-// so no tuple is instantiated.
+// so no tuple is instantiated. A library that cannot add the member to a type
+// (one its users specialize) gives it once, generically, as a free function
+// found by argument-dependent lookup:
+// cista_members(cista::members_tag<T>) returning such a Pack.
 template <typename R>
 struct is_member_pointer_pack : std::false_type {};
 
@@ -33,13 +41,40 @@ template <template <auto...> typename Pack, auto... Ps>
 struct is_member_pointer_pack<Pack<Ps...>> : std::true_type {};
 
 template <typename T, typename = void>
+struct has_static_cista_members : std::false_type {};
+
+template <typename T>
+struct has_static_cista_members<
+    T, std::void_t<decltype(std::decay_t<T>::cista_members())>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct has_free_cista_members : std::false_type {};
+
+template <typename T>
+struct has_free_cista_members<
+    T, std::void_t<decltype(cista_members(members_tag<std::decay_t<T>>{}))>>
+    : std::true_type {};
+
+// The member pointers of T: its own static cista_members(), else the free
+// one found for it.
+template <typename T>
+constexpr auto member_pointers() {
+  if constexpr (has_static_cista_members<T>::value) {
+    return std::decay_t<T>::cista_members();
+  } else {
+    return cista_members(members_tag<std::decay_t<T>>{});
+  }
+}
+
+template <typename T, typename = void>
 struct has_cista_member_pointers : std::false_type {};
 
 template <typename T>
 struct has_cista_member_pointers<
-    T, std::void_t<decltype(std::decay_t<T>::cista_members())>>
-    : is_member_pointer_pack<
-          std::decay_t<decltype(std::decay_t<T>::cista_members())>> {};
+    T, std::enable_if_t<has_static_cista_members<T>::value ||
+                        has_free_cista_members<T>::value>>
+    : is_member_pointer_pack<decltype(member_pointers<T>())> {};
 
 template <typename T>
 inline constexpr auto const has_cista_member_pointers_v =
@@ -97,7 +132,7 @@ auto to_ptrs(T&& t) {
 
 template <typename T>
 inline constexpr auto to_tuple_works_v =
-    detail::has_cista_members_v<T> ||
+    detail::has_cista_members_v<T> || detail::has_cista_member_pointers_v<T> ||
     (std::is_aggregate_v<T> &&
 #if !defined(_MSC_VER) || defined(NDEBUG)
      std::is_standard_layout_v<T> &&
@@ -129,7 +164,7 @@ template <typename T,
               nullptr>
 constexpr inline auto to_tuple(T& t) {
   return detail::tie_member_pointers(
-      t, std::remove_const_t<T>::cista_members());
+      t, detail::member_pointers<std::remove_const_t<T>>());
 }
 
 template <typename T,

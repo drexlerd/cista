@@ -123,4 +123,54 @@ TEST_CASE("cista_members member pointers keep the type hash") {
   CHECK(cista::type_hash<rec>() == cista::type_hash<rec_tie>());
 }
 
+// A record template its users specialize, as a library declares it: the
+// library cannot add cista_members() to each specialization, so it gives the
+// member pointers once, by a free function found by argument-dependent lookup.
+template <typename Tag>
+struct record;
+
+struct point_tag {};
+
+template <>
+struct record<point_tag> {
+  int x_{0};
+  data::vector<int> y_;
+  using fields = members<&record::x_, &record::y_>;
+};
+
+template <typename Tag>
+constexpr auto cista_members(cista::members_tag<record<Tag>>) noexcept {
+  return typename record<Tag>::fields{};
+}
+
+// The same fields, named by the static member.
+struct point_static {
+  static constexpr auto cista_members() noexcept {
+    return members<&point_static::x_, &point_static::y_>{};
+  }
+  int x_{0};
+  data::vector<int> y_;
+};
+
+TEST_CASE("cista_members member pointers by a free function") {
+  using point = record<point_tag>;
+  static_assert(cista::detail::has_cista_member_pointers_v<point>);
+  static_assert(cista::to_tuple_works_v<point>);
+
+  auto n = 0;
+  auto p = point{};
+  cista::for_each_field(p, [&](auto&&) { ++n; });
+  CHECK(n == 2);
+
+  p.x_ = 4;
+  p.y_.push_back(6);
+  auto const buf = cista::serialize(p);
+  auto const* q = cista::deserialize<point>(buf);
+  CHECK(q->x_ == 4);
+  CHECK(q->y_.size() == 1U);
+  CHECK(q->y_[0] == 6);
+
+  CHECK(cista::type_hash<point>() == cista::type_hash<point_static>());
+}
+
 }  // namespace cista_members_pointers
